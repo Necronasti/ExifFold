@@ -1,0 +1,4 @@
+Pillow>=13.0
+pillow-heif>=1.0
+send2trash>=2.0
+comtypes>=1.5
