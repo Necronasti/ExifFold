@@ -15,6 +15,10 @@ LEGACY_APP_DIR_NAME = "photosort"
 NO_DATE_FOLDER = "_no-date"
 DEFAULT_MIN_BYTES = 15_000
 DEFAULT_MIN_LONG_EDGE = 300
+# Automatic cleanup defaults (0 disables the respective limit).
+DEFAULT_THUMB_CACHE_LIMIT_MB = 300  # keep thumbnail cache under this (LRU)
+DEFAULT_THUMB_CACHE_DAYS = 180  # forget thumbnails unused for this many days
+DEFAULT_LOG_KEEP_DAYS = 90  # delete run/source logs older than this
 
 DEFAULT_EXCLUDED_FOLDERS: list[str] = [
     "$RECYCLE.BIN",
@@ -81,6 +85,24 @@ DEFAULT_SOFTWARE_FOLDERS: list[str] = [
 
 # Folder names that are persisted as options must be safe single path segments.
 INVALID_FOLDER_CHARS = set('<>:"/\\|?*')
+
+# UI options validated on load.
+THEME_MODES = ("light", "dark", "system")
+THUMB_SIZES = (72, 96, 128, 176, 240)
+DEFAULT_THUMB_SIZE = 128
+SORT_ORDERS = (
+    "folder_name",
+    "name_asc",
+    "name_desc",
+    "date_asc",
+    "date_desc",
+    "modified_asc",
+    "modified_desc",
+    "size_asc",
+    "size_desc",
+    "type",
+)
+DEFAULT_SORT_ORDER = "folder_name"
 
 
 def _migrate_legacy_data_dir(base: Path, local_appdata: str) -> None:
@@ -252,6 +274,12 @@ class Config:
     day_folders: bool = False
     pair_live_photos: bool = True
     allow_permanent_delete: bool = False
+    theme: str = "light"  # light | dark | system (follow Windows)
+    thumb_size: int = DEFAULT_THUMB_SIZE  # grid thumbnail box in pixels
+    sort_order: str = DEFAULT_SORT_ORDER
+    thumb_cache_limit_mb: int = DEFAULT_THUMB_CACHE_LIMIT_MB  # 0 = unlimited
+    thumb_cache_days: int = DEFAULT_THUMB_CACHE_DAYS  # remove unused after; 0 = never
+    log_keep_days: int = DEFAULT_LOG_KEEP_DAYS  # delete logs older than; 0 = keep all
     mode: str = "copy"  # copy | move | hardlink
     video_folder: str = "vid"
     events: list[dict] = field(default_factory=list)  # [{"name","start","end"}]
@@ -312,10 +340,21 @@ class Config:
             cfg.mode = "copy"
         if not is_valid_folder_name(cfg.video_folder):
             cfg.video_folder = "vid"
-        if cfg.min_bytes < 0:
-            cfg.min_bytes = 0
-        if cfg.min_long_edge < 0:
-            cfg.min_long_edge = 0
+        if cfg.theme not in THEME_MODES:
+            cfg.theme = "light"
+        if isinstance(cfg.thumb_size, bool) or cfg.thumb_size not in THUMB_SIZES:
+            cfg.thumb_size = DEFAULT_THUMB_SIZE
+        if cfg.sort_order not in SORT_ORDERS:
+            cfg.sort_order = DEFAULT_SORT_ORDER
+        for _name in (
+            "min_bytes",
+            "min_long_edge",
+            "thumb_cache_limit_mb",
+            "thumb_cache_days",
+            "log_keep_days",
+        ):
+            if getattr(cfg, _name) < 0:
+                setattr(cfg, _name, 0)
         return cfg
 
     def save(self, path: Path | None = None) -> None:

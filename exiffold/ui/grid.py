@@ -45,13 +45,8 @@ class PhotoGrid(tk.Canvas):
         self.badge_resolver: Callable[[MediaItem], tuple[str, str]] | None = None
 
         s = scale
-        self._thumb = round(128 * s)
-        self._pad = round(8 * s)
-        self._cell_w = self._thumb + round(14 * s) * 2
-        self._line1 = round(15 * s)
-        self._line2 = round(17 * s)
-        self._gap_badge = round(4 * s)
-        self._cell_h = self._pad + self._thumb + self._gap_badge + self._line1 + self._line2 + self._pad
+        self._thumb_px = 128  # logical px at 96 DPI; see set_thumb_size()
+        self._apply_metrics()
 
         family = theme_font(9)[0]
         self._badge_font = tkfont.Font(root=self, family=family, size=8, weight="bold")
@@ -63,7 +58,8 @@ class PhotoGrid(tk.Canvas):
         self.items: list[MediaItem] = []
         self._key_index: dict[str, int] = {}
         self.selected: set[str] = set()
-        self.anchor: int | None = None
+        self.anchor: int | None = None  # where a Shift range starts
+        self.cursor: int | None = None  # keyboard focus (moves with every arrow key)
         self._photos: OrderedDict[str, ImageTk.PhotoImage] = OrderedDict()
         self._failed: set[str] = set()
         self._requested: set[str] = set()
@@ -74,7 +70,6 @@ class PhotoGrid(tk.Canvas):
         self._rows = 0
         self._last_size = (0, 0)
 
-        self.configure(yscrollincrement=max(12, self._cell_h // 3))
         self.bind("<Configure>", self._on_configure)
         self.bind("<Button-1>", self._on_click)
         self.bind("<Double-Button-1>", self._on_double_click)
@@ -100,6 +95,46 @@ class PhotoGrid(tk.Canvas):
             self.bind(key, lambda e, d=delta: self._on_nav_key(d, e))
 
     # -- configuration callbacks ----------------------------------------
+    def _apply_metrics(self) -> None:
+        """Recompute thumbnail / cell geometry from ``_thumb_px`` and scale."""
+        s = self.scale
+        self._thumb = max(32, round(self._thumb_px * s))
+        self._pad = round(8 * s)
+        self._cell_w = self._thumb + round(14 * s) * 2
+        self._line1 = round(15 * s)
+        self._line2 = round(17 * s)
+        self._gap_badge = round(4 * s)
+        self._cell_h = self._pad + self._thumb + self._gap_badge + self._line1 + self._line2 + self._pad
+        try:
+            self.configure(yscrollincrement=max(12, self._cell_h // 3))
+        except tk.TclError:
+            pass
+
+    def set_thumb_size(self, px: int) -> None:
+        """Change the thumbnail box (logical px) and re-layout the grid live."""
+        px = max(32, min(512, int(px)))
+        if px == self._thumb_px:
+            return
+        self._thumb_px = px
+        self._apply_metrics()
+        # cached PhotoImages are sized for the old box; re-request from provider
+        self._photos.clear()
+        self._requested.clear()
+        self._recalc_layout()
+        try:
+            self.yview_moveto(0.0)
+        except tk.TclError:
+            pass
+        self._schedule_redraw()
+
+    def apply_theme(self) -> None:
+        """Re-read colours after a palette switch."""
+        try:
+            self.configure(bg=COLORS["panel"])
+        except tk.TclError:
+            pass
+        self._schedule_redraw()
+
     def attach_scrollbar(self, scrollbar) -> None:
         """Drive *scrollbar* from this canvas and redraw on every scroll."""
         self._sb_set = scrollbar.set
@@ -121,20 +156,38 @@ class PhotoGrid(tk.Canvas):
 
     # -- data -------------------------------------------------------------
     def set_items(self, items: list[MediaItem], *, keep_selection: bool = True, reset_scroll: bool = False) -> None:
+        anchor_key = (
+            self.items[self.anchor].key
+            if self.anchor is not None and 0 <= self.anchor < len(self.items)
+            else None
+        )
+        cursor_key = (
+            self.items[self.cursor].key
+            if self.cursor is not None and 0 <= self.cursor < len(self.items)
+            else None
+        )
         self.items = list(items)
         self._key_index = {it.key: i for i, it in enumerate(self.items)}
         keys = set(self._key_index)
         if keep_selection:
             self.selected &= keys
-            if self.anchor is not None and (
-                self.anchor >= len(self.items) or self.items[self.anchor].key not in self.selected
-            ):
-                self.anchor = next(
-                    (i for i, it in enumerate(self.items) if it.key in self.selected), None
-                )
+            first_selected = next(
+                (i for i, it in enumerate(self.items) if it.key in self.selected), None
+            )
+            if anchor_key is not None and anchor_key in self.selected:
+                self.anchor = self._key_index[anchor_key]
+            else:
+                self.anchor = first_selected
+            if cursor_key is not None and cursor_key in self._key_index:
+                self.cursor = self._key_index[cursor_key]
+            elif self.anchor is not None:
+                self.cursor = self.anchor
+            elif self.cursor is not None and not (0 <= self.cursor < len(self.items)):
+                self.cursor = None
         else:
             self.selected.clear()
             self.anchor = None
+            self.cursor = None
         if reset_scroll:
             self.yview_moveto(0.0)
         self._recalc_layout()
@@ -147,9 +200,10 @@ class PhotoGrid(tk.Canvas):
         return [it.key for it in self.items if it.key in self.selected]
 
     def clear_selection(self) -> None:
-        if self.selected or self.anchor is not None:
+        if self.selected or self.anchor is not None or self.cursor is not None:
             self.selected.clear()
             self.anchor = None
+            self.cursor = None
             self._schedule_redraw()
 
     def on_thumb_ready(self, key: str, image: Image.Image | None) -> None:
@@ -326,7 +380,7 @@ class PhotoGrid(tk.Canvas):
         cy = ty + th / 2
 
         if item.kind == KIND_VIDEO:
-            self.create_rectangle(tx, ty, tx + th, ty + th, fill="#e8ebef", outline="")
+            self.create_rectangle(tx, ty, tx + th, ty + th, fill=c["video_bg"], outline="")
             tri = th * 0.15
             tcx = cx
             tcy = cy - 7 * s
@@ -337,7 +391,7 @@ class PhotoGrid(tk.Canvas):
                 tcy + tri,
                 tcx + tri * 0.95,
                 tcy,
-                fill="#64748b",
+                fill=c["video_ink"],
                 outline="",
             )
             self.create_text(
@@ -345,11 +399,11 @@ class PhotoGrid(tk.Canvas):
                 cy + 20 * s,
                 text=self.i18n.t("grid.video"),
                 font=self._video_font,
-                fill="#64748b",
+                fill=c["video_ink"],
                 anchor="center",
             )
         elif key in self._failed:
-            self.create_rectangle(tx, ty, tx + th, ty + th, fill="#f1f3f5", outline="")
+            self.create_rectangle(tx, ty, tx + th, ty + th, fill=c["failed_bg"], outline="")
             self.create_text(cx, cy - 8 * s, text="!", font=self._big_font, fill=c["disabled"], anchor="center")
             self.create_text(
                 cx,
@@ -375,7 +429,7 @@ class PhotoGrid(tk.Canvas):
 
         if not included:
             # Fade the thumbnail to signal "will not be copied".
-            self.create_rectangle(tx, ty, tx + th, ty + th, fill="#ffffff", stipple="gray50", outline="")
+            self.create_rectangle(tx, ty, tx + th, ty + th, fill=c["fade"], stipple="gray50", outline="")
 
         badge_text, badge_color = ("", c["muted"])
         if self.badge_resolver is not None:
@@ -440,16 +494,20 @@ class PhotoGrid(tk.Canvas):
             else:
                 self.selected.add(key)
             self.anchor = idx
+            self.cursor = idx
         elif shift:
             if self.anchor is None or self.anchor >= len(self.items):
                 self.anchor = idx
+                self.cursor = idx
                 self.selected = {key}
             else:
+                self.cursor = idx
                 lo, hi = sorted((self.anchor, idx))
                 self.selected = {self.items[i].key for i in range(lo, hi + 1)}
         else:
             self.selected = {key}
             self.anchor = idx
+            self.cursor = idx
         self._notify()
         self._schedule_redraw()
 
@@ -467,8 +525,13 @@ class PhotoGrid(tk.Canvas):
             if key not in self.selected:
                 self.selected = {key}
                 self.anchor = idx
+                self.cursor = idx
                 self._notify()
                 self._schedule_redraw()
+            else:
+                self.cursor = idx
+                if self.anchor is None:
+                    self.anchor = idx
         if self.selected:
             self.context_cb(event.x_root, event.y_root)
 
@@ -482,6 +545,7 @@ class PhotoGrid(tk.Canvas):
         if self.items:
             self.selected = {it.key for it in self.items}
             self.anchor = 0
+            self.cursor = 0
             self._notify()
             self._schedule_redraw()
         return "break"
@@ -504,7 +568,11 @@ class PhotoGrid(tk.Canvas):
             return "break"
         cols = max(1, self._cols)
         visible_rows = max(1, self.winfo_height() // self._cell_h)
-        if self.anchor is not None and 0 <= self.anchor < n:
+        # The keyboard cursor moves on every arrow press; ``anchor`` stays put
+        # while Shift is held so the selected range grows (or shrinks) from it.
+        if self.cursor is not None and 0 <= self.cursor < n:
+            cur = self.cursor
+        elif self.anchor is not None and 0 <= self.anchor < n:
             cur = self.anchor
         else:
             cur = next((i for i, it in enumerate(self.items) if it.key in self.selected), 0)
@@ -526,12 +594,16 @@ class PhotoGrid(tk.Canvas):
             target = n - 1
         target = max(0, min(n - 1, target))
         extend = bool(event.state & 0x0001)
-        if extend and self.anchor is not None and 0 <= self.anchor < n:
+        if extend:
+            if self.anchor is None or not (0 <= self.anchor < n):
+                self.anchor = cur
+            self.cursor = target
             lo, hi = sorted((self.anchor, target))
             self.selected = {self.items[i].key for i in range(lo, hi + 1)}
         else:
-            self.selected = {self.items[target].key}
+            self.cursor = target
             self.anchor = target
+            self.selected = {self.items[target].key}
         self._see(target)
         self._notify()
         self._schedule_redraw()

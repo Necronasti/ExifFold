@@ -6,7 +6,7 @@
 
 **Sort messy photo and video folders into tidy `YYYY\MM\` folders by the date the picture was actually taken — with a full preview before anything is touched.**
 
-[![Download](https://img.shields.io/badge/Download-v1.0.0-1a73e8?style=flat-square)](https://github.com/Necronasti/ExifFold/releases/latest)
+[![Download](https://img.shields.io/badge/Download-v1.1.0-1a73e8?style=flat-square)](https://github.com/Necronasti/ExifFold/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-6e7781?style=flat-square)](#requirements)
 [![Languages](https://img.shields.io/badge/Languages-7-8250df?style=flat-square)](#languages)
@@ -30,19 +30,29 @@ Get the latest build from the [**Releases page**](https://github.com/Necronasti/
 
 | File | Best for | Notes |
 |---|---|---|
-| `ExifFold-1.0.0-Setup.exe` | **Most people** | Per-user installer, no admin prompt: Start Menu shortcut, optional desktop shortcut, uninstaller. |
-| `ExifFold-1.0.0-portable.zip` | USB stick / trying it out | Unzip anywhere and run `ExifFold.exe`. Settings, logs and thumbnails stay in `ExifFoldData\` next to it. |
+| `ExifFold-1.1.0-Setup.exe` | **Most people** | Per-user installer, no admin prompt: Start Menu shortcut, optional desktop shortcut, uninstaller. |
+| `ExifFold-1.1.0-portable.zip` | USB stick / trying it out | Unzip anywhere and run `ExifFold.exe`. Settings, logs and thumbnails stay in `ExifFoldData\` next to it. |
 | `ExifFold.exe` | A single file | Same app as a standalone exe. Stores data in `%LOCALAPPDATA%\ExifFold\`. |
 
 No Python or other software is needed. The exe is not code-signed yet, so
 Windows SmartScreen may show a *"Windows protected your PC"* prompt the first
 time — click *More info → Run anyway*.
 
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+
 ## Screenshots
 
-| Right-click a photo: info, copy/move, target override, source cleanup | Settings: language, Live Photo pairing, permanent delete (off by default), events, filters |
+| Light theme (default) | Dark theme (Settings -> General -> Theme) |
+|---|---|
+| ![Main window — light theme](docs/screenshots/main.png) | ![Main window — dark theme](docs/screenshots/dark.png) |
+
+| Right-click a photo: info, copy/move, target override, source cleanup | Settings: language, theme, thumbnail size, Live Photo pairing, permanent delete (off by default) |
 |---|---|
 | ![Right-click menu](docs/screenshots/context-menu.png) | ![Settings dialog](docs/screenshots/settings.png) |
+
+The **Sort ▾** button sits at the right end of the badge line above the grid;
+**Find duplicates** has an *Exact duplicates* / *Similar photos* mode selector
+(see *What it does* and *How to use* below).
 
 ## What it does
 
@@ -87,11 +97,43 @@ time — click *More info → Run anyway*.
   *Change target folder...* to override their destination folder for this
   scan (any valid relative path, e.g. `Vacation` or `2024\07\Favorites`);
   *Use automatic folder* clears the override.
-- **Duplicate finder** (Tools -> Find duplicates...): scans any folder (all
-  file types, zero-byte files ignored, configured exclusions respected),
-  groups identical files by size + SHA-256, shows groups sorted by wasted
-  space, and can move the extra copies to the Recycle Bin while keeping the
-  first file of each group.
+- **Duplicate finder** (Tools -> Find duplicates...) with two modes:
+  - **Exact duplicates**: scans any folder (all file types, zero-byte files
+    ignored, configured exclusions respected), groups byte-identical files by
+    size + SHA-256, shows groups sorted by wasted space, and can move the extra
+    copies to the Recycle Bin while keeping the first file of each group.
+  - **Similar photos**: finds visually identical photos even when they were
+    re-compressed or resized (different bytes and file sizes, e.g. `name.jpg`
+    plus `name_2.jpg`). Uses a perceptual dHash (64-bit) plus a 16×16 RGB
+    pixel comparison with a strict threshold and matching aspect ratio; the
+    best (highest resolution / largest) copy is kept and the extra copies can
+    be moved to the Recycle Bin after review.
+- **Light / Dark / Follow Windows theme** (Settings -> General -> Theme;
+  default Light). Dark mode uses a charcoal palette across the main window,
+  cards, dialogs and title bars; *Follow Windows* tracks the Windows app-mode
+  setting while the app is open.
+- **Thumbnail size** (Settings -> General): Very small (72 px), Small (96 px),
+  Medium — Recommended (128 px, default), Large (176 px), Very large (240 px).
+  Applied live without rescanning; the grid re-flows and reuses the thumbnail
+  cache.
+- **Thumbnail cache and logs** (Settings -> General -> *Thumbnail cache and
+  logs*): thumbnails are cached as 240 px JPEGs in the data folder and reused
+  across sessions. The panel shows the current cache size and file count with
+  a **Clear** button, and lets you set automatic cleanup: cache limit
+  (default **300 MB**, least-recently-used entries removed first), remove
+  thumbnails unused for **180 days**, delete logs older than **90 days**
+  (`0` disables each limit). Cleanup runs at startup and right after saving
+  settings. The newest run log is always kept so *Undo last run* still works.
+- **Sort button** above the grid (right end of the badge line): Target folder
+  then name (default), Name A→Z / Z→A, Date taken oldest/newest, Date modified
+  oldest/newest, Size smallest/largest, File type (images first). View-only:
+  the plan, target folders, tree and logs are unchanged; the choice is saved
+  in `config.json`.
+- **Windows-style Image info**: right-click a file -> *Image info...* opens a
+  grouped Property / Value table (File, Image, Camera, GPS, ExifFold) with
+  dimensions, megapixels, aspect ratio, bit depth, resolution, camera /
+  exposure / lens details, formatted EXIF dates and GPS coordinates when
+  present; *Copy info* copies everything, `Ctrl+C` copies the selected value.
 - **Phone import** (Tools -> Import from phone...): browses This PC /
   connected MTP phones through the Windows Shell, copies files (with
   sub-folders) into a local staging folder, then offers to use that staging
@@ -111,12 +153,14 @@ time — click *More info → Run anyway*.
 - **Destination preview** tree with per-folder counts (only files that will be
   copied).
 - **Review grid** with lazy thumbnails:
-  - Click to select, `Ctrl+click` toggle, `Shift+click` range, `Ctrl+A` all,
-    arrow keys / PageUp / PageDown / Home / End to navigate.
+  - Click to select, `Ctrl+click` toggle, `Shift+click` range, `Ctrl+A` all;
+    arrow keys / PageUp / PageDown / Home / End move the cursor and
+    `Shift+arrow` extends the selection cell by cell, row by row (Shift+click
+    works too).
   - `Del`, `Backspace` or `Space` toggles *copy / do not copy* for the selected
     items. The original file is not touched.
-  - Right-click: **Open**, **Image info...** (EXIF, dimensions, dates, flags,
-    Live Photo partner, target override; copyable), **Show in source folder**,
+  - Right-click: **Open**, **Image info...** (grouped File / Image / Camera /
+    GPS / ExifFold table; copyable), **Show in source folder**,
     **Check** / **Uncheck** (include/exclude from copy), **Check all shown** /
     **Uncheck all shown**, **Copy file path(s)** (clipboard), **Copy files to
     folder...**, **Move files to folder...**, **Change target folder...**,
@@ -201,9 +245,12 @@ or double-click **`run.bat`** (uses `pythonw` so no console window stays open).
      will go to `_no-date`; `review: ...` = flagged, not copied by default;
      `not copied` = skipped by you; `flagged: ...` = flagged but included;
      `live photo` = paired image/MOV kept together; `video` = video.
-   - `Del` / `Space` toggles copy for selected items; right-click for more,
-     including *Change target folder...* / *Use automatic folder* to override
-     the destination folder for the selected files in this scan.
+   - `Del` / `Space` toggles copy for selected items; `Shift+click` or
+     `Shift+arrows` select ranges; right-click for more, including *Change
+     target folder...* / *Use automatic folder* to override the destination
+     folder for the selected files in this scan.
+   - **Sort ▾** (right end of the badge line) re-orders the grid view without
+     touching the plan; your choice is remembered.
    - Select a single item to see its full path, target folder, date source and
      flags in the line above the action bar.
 6. **Copy N files / Move N files / Hardlink N files** - the primary button
@@ -245,12 +292,24 @@ Exceptions and extras:
 
 ## Settings
 
-**General** tab: language, default state of *Include videos* / *Day folders*,
-*Keep Live Photo pairs together*, the opt-in *Enable permanent delete in the
-source right-click menu* toggle, and the video subfolder name. (The two
-checkboxes on the main screen remain the per-run switches; changing them there
-also updates the defaults.) Toggling permanent delete does not trigger a
-rescan; the other layout/filter changes do.
+**General** tab: language, **Theme** (*Light* / *Dark* / *Follow Windows*;
+default Light), **Thumbnail size** (Very small 72 px, Small 96 px, Medium —
+Recommended 128 px, Large 176 px, Very large 240 px), default state of
+*Include videos* / *Day folders*, *Keep Live Photo pairs together*, the opt-in
+*Enable permanent delete in the source right-click menu* toggle, and the video
+subfolder name. (The two checkboxes on the main screen remain the per-run
+switches; changing them there also updates the defaults.) Theme, thumbnail
+size and permanent delete apply immediately without a rescan; the other
+layout/filter changes re-scan automatically.
+
+The **Thumbnail cache and logs** box below those options shows the thumbnail
+cache size / file count with a *Clear* button (confirmation first; source
+photos are never touched, thumbnails are rebuilt when needed) and three
+automatic cleanup values: cache limit in MB, remove thumbnails unused for N
+days, delete logs older than N days (`0` = no limit / never). Defaults:
+300 MB, 180 days, 90 days. Cleanup runs at startup and after saving changed
+values; it never deletes the newest run log (Undo stays available) and never
+touches `config.json` or any other file in the logs folder.
 
 **Events** tab: list of named date ranges (folder name, start `YYYY-MM-DD`,
 end `YYYY-MM-DD`), with *Add event* and *Remove selected*. Names must be valid
@@ -287,6 +346,16 @@ Everything is local; nothing leaves the PC.
 - Environment overrides: `EXIFFOLD_DATA_DIR` points to a custom data folder
   (wins over everything); `EXIFFOLD_PORTABLE=1` forces portable mode even
   without the marker (handy for source runs).
+- **Thumbnail cache:** one small JPEG (max 240 px, quality 85) per viewed
+  image, named by a hash of source path + size + modification time. It is
+  kept between sessions (nothing is deleted on close) and is filled lazily
+  only for cards actually scrolled into view. Editing/moving/deleting sources
+  leaves old entries behind, so the limits in *Settings -> General* trim it
+  at startup (size cap / unused-for days; entries are touched on use so the
+  oldest-used ones go first). You can always delete the `thumbs\` folder
+  manually while the app is closed - it is rebuilt on demand. Logs are pruned
+  the same way (newest run log kept for Undo). Uninstalling keeps
+  `%LOCALAPPDATA%\ExifFold\`; delete it to remove settings, logs and cache.
 
 Upgrading from the working-title build: if an old `%LOCALAPPDATA%\photosort`
 folder exists and `%LOCALAPPDATA%\ExifFold` does not, it is moved to the new
@@ -296,7 +365,7 @@ location automatically on first start (config, logs and thumbnail cache).
 
 ```json
 {
-  "app": "exiffold", "version": "1.0.0", "mode": "copy", "status": "completed",
+  "app": "exiffold", "version": "1.1.0", "mode": "copy", "status": "completed",
   "started_at": "...", "finished_at": "...", "duration_seconds": 1.23,
   "source": "D:\\Download", "destination": "E:\\Photos",
   "options": { "mode": "copy", "include_videos": true, "day_folders": false,
@@ -488,7 +557,8 @@ ExifFold/
       phone.py           phone import dialog
     locales/             en, pl, de, es, fr, ru, zh
   tests/                 unittest suite (synthetic media/HEIC/MP4, COM, undo,
-                         source actions, translations)
+                         source actions, translations, sorting, similar
+                         photos, media info, grid keyboard selection, themes)
   assets/
     icons/               exiffold.ico, exiffold.png, exiffold-256.png
       concepts/          design sheets + alternate concepts

@@ -1,8 +1,8 @@
 ; Inno Setup script for ExifFold Organizer (per-user install, no admin required).
-; Build: ISCC.exe /DMyAppVersion=1.0.0 packaging\installer.iss
+; Build: ISCC.exe /DMyAppVersion=1.1.0 packaging\installer.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.1.0"
 #endif
 
 #define MyAppName "ExifFold Organizer"

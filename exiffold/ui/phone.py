@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from ..core import phone
 from ..core.duplicates import format_bytes
 from ..core.phone import PhoneCopyResult, ShellNode
-from .theme import COLORS, font, make_flat_button, set_flat_enabled
+from .theme import COLORS, apply_titlebar_theme, font, make_flat_button, set_flat_enabled
 
 
 class PhoneDialog(tk.Toplevel):
@@ -43,6 +43,7 @@ class PhoneDialog(tk.Toplevel):
         self.minsize(720, 540)
         self._build(initial_staging)
         self._center_on(parent)
+        apply_titlebar_theme(self)
         self._init_shell()
         try:
             self.grab_set()

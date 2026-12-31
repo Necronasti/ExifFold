@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 0),
-    prodvers=(1, 0, 0, 0),
+    filevers=(1, 1, 0, 0),
+    prodvers=(1, 1, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x4,
@@ -17,11 +17,11 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'ExifFold'),
             StringStruct('FileDescription', 'ExifFold Organizer'),
-            StringStruct('FileVersion', '1.0.0'),
+            StringStruct('FileVersion', '1.1.0'),
             StringStruct('InternalName', 'ExifFold'),
             StringStruct('OriginalFilename', 'ExifFold.exe'),
             StringStruct('ProductName', 'ExifFold Organizer'),
-            StringStruct('ProductVersion', '1.0.0')
+            StringStruct('ProductVersion', '1.1.0')
           ]
         )
       ]

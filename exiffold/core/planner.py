@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from datetime import date
 
-from .config import Config, NO_DATE_FOLDER, is_valid_folder_name
+from .config import Config, NO_DATE_FOLDER, SORT_ORDERS, is_valid_folder_name
 from .models import DECISION_SKIP, KIND_IMAGE, KIND_VIDEO, MediaItem
 
 # iPhone Live Photos: an image + a .MOV with the same stem in the same folder.
@@ -236,3 +236,53 @@ def filter_by_bucket(items: list[MediaItem], bucket: str) -> list[MediaItem]:
     if bucket == "skipped":
         return [it for it in items if it.decision == DECISION_SKIP]
     return list(items)
+
+
+def _date_number(dt) -> int:
+    """Sortable integer for a naive datetime (works for pre-1970 dates on Windows)."""
+    return dt.toordinal() * 86400 + dt.hour * 3600 + dt.minute * 60 + dt.second
+
+
+def sort_items(items: list[MediaItem], order: str = "folder_name") -> list[MediaItem]:
+    """Return a new, view-only sorted list for the review grid.
+
+    Never changes the plan, target folders or the tree; missing dates always
+    sort to the end. Ties fall back to file name and relative source path.
+    """
+
+    def tie(it: MediaItem) -> tuple:
+        return (it.source.name.casefold(), it.rel_source.casefold())
+
+    def by_date(it: MediaItem, newest_first: bool) -> tuple:
+        if it.date is None:
+            return (1, 0)
+        number = _date_number(it.date)
+        return (0, -number if newest_first else number)
+
+    def by_modified(it: MediaItem, newest_first: bool) -> tuple:
+        number = int(it.mtime_ns or 0)
+        return (0, -number if newest_first else number)
+
+    reverse = False
+    if order == "name_asc":
+        key = lambda it: tie(it)  # noqa: E731
+    elif order == "name_desc":
+        key = lambda it: tie(it)  # noqa: E731
+        reverse = True
+    elif order == "date_asc":
+        key = lambda it: (by_date(it, False), *tie(it))  # noqa: E731
+    elif order == "date_desc":
+        key = lambda it: (by_date(it, True), *tie(it))  # noqa: E731
+    elif order == "modified_asc":
+        key = lambda it: (by_modified(it, False), *tie(it))  # noqa: E731
+    elif order == "modified_desc":
+        key = lambda it: (by_modified(it, True), *tie(it))  # noqa: E731
+    elif order == "size_asc":
+        key = lambda it: (it.size, *tie(it))  # noqa: E731
+    elif order == "size_desc":
+        key = lambda it: (-it.size, *tie(it))  # noqa: E731
+    elif order == "type":
+        key = lambda it: (0 if it.kind == KIND_IMAGE else 1, *tie(it))  # noqa: E731
+    else:  # "folder_name" (default): target folder, then name
+        key = lambda it: (it.target_rel.casefold(), *tie(it))  # noqa: E731
+    return sorted(items, key=key, reverse=reverse)

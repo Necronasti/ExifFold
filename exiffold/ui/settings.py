@@ -5,6 +5,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from ..core.cache import cache_stats, clear_thumb_cache
 from ..core.config import (
     DEFAULT_EXCLUDED_FILE_PATTERNS,
     DEFAULT_EXCLUDED_FOLDERS,
@@ -12,11 +13,15 @@ from ..core.config import (
     DEFAULT_MIN_BYTES,
     DEFAULT_MIN_LONG_EDGE,
     DEFAULT_SOFTWARE_FOLDERS,
+    THUMB_SIZES,
+    THEME_MODES,
     Config,
     is_valid_folder_name,
+    thumbs_dir,
 )
+from ..core.duplicates import format_bytes
 from ..core.planner import validate_event
-from .theme import COLORS, font, make_flat_button
+from .theme import COLORS, apply_titlebar_theme, font, make_flat_button
 
 
 class SettingsDialog(tk.Toplevel):
@@ -38,6 +43,7 @@ class SettingsDialog(tk.Toplevel):
         self.update_idletasks()
         self.minsize(self.winfo_reqwidth(), self.winfo_reqheight())
         self._center_on(parent)
+        apply_titlebar_theme(self)
         try:
             self.grab_set()
         except tk.TclError:
@@ -80,34 +86,71 @@ class SettingsDialog(tk.Toplevel):
         elif names:
             self.lang_box.current(0)
 
+        # Theme
+        ttk.Label(general, text=t("settings.theme")).grid(row=1, column=0, sticky="w", pady=(0, 10))
+        self._theme_codes = list(THEME_MODES)
+        self._theme_labels = [t(f"theme.{code}") for code in self._theme_codes]
+        self.theme_var = tk.StringVar(value=self._theme_labels[0])
+        self.theme_box = ttk.Combobox(
+            general,
+            textvariable=self.theme_var,
+            values=self._theme_labels,
+            state="readonly",
+            width=24,
+            font=font(10),
+        )
+        theme = self.cfg.theme if self.cfg.theme in self._theme_codes else "light"
+        self.theme_box.current(self._theme_codes.index(theme))
+        self.theme_box.grid(row=1, column=1, sticky="w", pady=(0, 10))
+
+        # Thumbnail size
+        ttk.Label(general, text=t("settings.thumb_size")).grid(row=2, column=0, sticky="w", pady=(0, 12))
+        self._thumb_codes = list(THUMB_SIZES)
+        self._thumb_keys = ["thumb.very_small", "thumb.small", "thumb.medium", "thumb.large", "thumb.very_large"]
+        self._thumb_labels = [
+            t(key, px=px) for key, px in zip(self._thumb_keys, self._thumb_codes)
+        ]
+        self.thumb_var = tk.StringVar(value=self._thumb_labels[2])
+        self.thumb_box = ttk.Combobox(
+            general,
+            textvariable=self.thumb_var,
+            values=self._thumb_labels,
+            state="readonly",
+            width=34,
+            font=font(10),
+        )
+        thumb = self.cfg.thumb_size if self.cfg.thumb_size in self._thumb_codes else 128
+        self.thumb_box.current(self._thumb_codes.index(thumb))
+        self.thumb_box.grid(row=2, column=1, sticky="w", pady=(0, 12))
+
         self.inc_videos_var = tk.BooleanVar(value=self.cfg.include_videos)
         self.day_folders_var = tk.BooleanVar(value=self.cfg.day_folders)
         self.pair_live_var = tk.BooleanVar(value=self.cfg.pair_live_photos)
         self.allow_delete_var = tk.BooleanVar(value=self.cfg.allow_permanent_delete)
         ttk.Checkbutton(general, text=t("settings.include_videos"), variable=self.inc_videos_var).grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=3
+            row=3, column=0, columnspan=2, sticky="w", pady=3
         )
         ttk.Checkbutton(general, text=t("settings.day_folders"), variable=self.day_folders_var).grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=3
+            row=4, column=0, columnspan=2, sticky="w", pady=3
         )
         ttk.Checkbutton(general, text=t("settings.pair_live"), variable=self.pair_live_var).grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=3
+            row=5, column=0, columnspan=2, sticky="w", pady=3
         )
         ttk.Checkbutton(
             general, text=t("settings.allow_permanent_delete"), variable=self.allow_delete_var
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=3)
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=3)
         ttk.Label(
             general,
             text=t("settings.allow_permanent_delete_hint"),
             style="Hint.TLabel",
             wraplength=520,
             justify="left",
-        ).grid(row=5, column=0, columnspan=2, sticky="w", padx=(24, 0), pady=(0, 6))
+        ).grid(row=7, column=0, columnspan=2, sticky="w", padx=(24, 0), pady=(0, 6))
 
-        ttk.Label(general, text=t("settings.video_folder")).grid(row=6, column=0, sticky="w", pady=(14, 0))
+        ttk.Label(general, text=t("settings.video_folder")).grid(row=8, column=0, sticky="w", pady=(14, 0))
         self.video_folder_var = tk.StringVar(value=self.cfg.video_folder)
         self.video_folder_entry = ttk.Entry(general, textvariable=self.video_folder_var, width=24, font=font(10))
-        self.video_folder_entry.grid(row=6, column=1, sticky="w", pady=(14, 0))
+        self.video_folder_entry.grid(row=8, column=1, sticky="w", pady=(14, 0))
 
         ttk.Label(
             general,
@@ -115,7 +158,7 @@ class SettingsDialog(tk.Toplevel):
             style="Hint.TLabel",
             wraplength=520,
             justify="left",
-        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         ttk.Label(
             general,
@@ -123,7 +166,48 @@ class SettingsDialog(tk.Toplevel):
             style="Hint.TLabel",
             wraplength=520,
             justify="left",
-        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(16, 0))
+        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(16, 0))
+
+        # ---- Cache and logs
+        cache = ttk.Labelframe(general, text=t("settings.cache_group"), padding=(12, 8))
+        cache.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+        cache.columnconfigure(1, weight=1)
+        ttk.Label(cache, text=t("settings.cache_label")).grid(row=0, column=0, sticky="w", padx=(0, 12))
+        self.cache_usage_label = ttk.Label(cache, text="", style="Strong.TLabel")
+        self.cache_usage_label.grid(row=0, column=1, sticky="w")
+        self.clear_cache_btn = make_flat_button(
+            cache, t("settings.clear_cache"), self._clear_cache, "secondary"
+        )
+        self.clear_cache_btn.grid(row=0, column=2, sticky="e")
+        self._cache_count = 0
+        self._cache_size = 0
+        self.cache_limit_var = tk.StringVar(value=str(self.cfg.thumb_cache_limit_mb))
+        self.cache_days_var = tk.StringVar(value=str(self.cfg.thumb_cache_days))
+        self.log_days_var = tk.StringVar(value=str(self.cfg.log_keep_days))
+        fields = ttk.Frame(cache)
+        fields.grid(row=1, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        for col_i, (label_key, var) in enumerate(
+            (
+                ("settings.cache_limit", self.cache_limit_var),
+                ("settings.cache_days", self.cache_days_var),
+                ("settings.log_days", self.log_days_var),
+            )
+        ):
+            base = col_i * 2
+            ttk.Label(fields, text=t(label_key)).grid(
+                row=0, column=base, sticky="w", padx=(0 if col_i == 0 else 18, 0)
+            )
+            ttk.Entry(fields, textvariable=var, width=6, font=font(10)).grid(
+                row=0, column=base + 1, sticky="w", padx=(8, 0)
+            )
+        ttk.Label(
+            cache,
+            text=t("settings.cache_hint"),
+            style="Hint.TLabel",
+            wraplength=640,
+            justify="left",
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self._refresh_cache_usage()
 
         # ---- Filtering tab
         filters.columnconfigure(0, weight=1)
@@ -343,6 +427,45 @@ class SettingsDialog(tk.Toplevel):
         y = max(0, min(y, sh - h))
         self.geometry(f"+{x}+{y}")
 
+    # -- cache / logs ------------------------------------------------------
+    def _refresh_cache_usage(self) -> None:
+        try:
+            count, size = cache_stats(thumbs_dir())
+        except OSError:
+            count, size = 0, 0
+        self._cache_count, self._cache_size = count, size
+        self.cache_usage_label.configure(
+            text=self._t("settings.cache_usage", size=format_bytes(size), files=f"{count:,}")
+        )
+
+    def _clear_cache(self) -> None:
+        t = self._t
+        self._refresh_cache_usage()
+        count, size = self._cache_count, self._cache_size
+        if count <= 0:
+            return
+        if not messagebox.askyesno(
+            t("settings.clear_cache_confirm_title"),
+            t(
+                "settings.clear_cache_confirm_body",
+                size=format_bytes(size),
+                files=f"{count:,}",
+            ),
+            parent=self,
+            icon="warning",
+        ):
+            return
+        try:
+            removed, freed = clear_thumb_cache(thumbs_dir())
+        except OSError:
+            removed, freed = 0, 0
+        self._refresh_cache_usage()
+        messagebox.showinfo(
+            t("settings.clear_cache_done_title"),
+            t("settings.clear_cache_done_body", size=format_bytes(freed), files=f"{removed:,}"),
+            parent=self,
+        )
+
     # -- actions -----------------------------------------------------------
     def _reset_filters(self) -> None:
         self.min_kb_var.set(str(DEFAULT_MIN_BYTES // 1000))
@@ -369,6 +492,18 @@ class SettingsDialog(tk.Toplevel):
             )
             return
 
+        try:
+            cache_limit = int(self.cache_limit_var.get().strip())
+            cache_days = int(self.cache_days_var.get().strip())
+            log_days = int(self.log_days_var.get().strip())
+            if cache_limit < 0 or cache_days < 0 or log_days < 0:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror(
+                t("settings.error_title"), t("settings.error_cache_numbers"), parent=self
+            )
+            return
+
         video_folder = self.video_folder_var.get().strip()
         if not is_valid_folder_name(video_folder):
             messagebox.showerror(
@@ -379,9 +514,18 @@ class SettingsDialog(tk.Toplevel):
 
         idx = self.lang_box.current()
         language = self._lang_codes[idx] if 0 <= idx < len(self._lang_codes) else self.cfg.language
+        theme_idx = self.theme_box.current()
+        theme = self._theme_codes[theme_idx] if 0 <= theme_idx < len(self._theme_codes) else self.cfg.theme
+        thumb_idx = self.thumb_box.current()
+        thumb = self._thumb_codes[thumb_idx] if 0 <= thumb_idx < len(self._thumb_codes) else self.cfg.thumb_size
 
         new = self.cfg.copy()
         new.language = language
+        new.theme = theme
+        new.thumb_size = thumb
+        new.thumb_cache_limit_mb = cache_limit
+        new.thumb_cache_days = cache_days
+        new.log_keep_days = log_days
         new.include_videos = bool(self.inc_videos_var.get())
         new.day_folders = bool(self.day_folders_var.get())
         new.pair_live_photos = bool(self.pair_live_var.get())

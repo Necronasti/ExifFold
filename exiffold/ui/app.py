@@ -14,6 +14,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .. import APP_NAME, __version__
+from ..core.cache import run_maintenance
 from ..core.config import (
     Config,
     icon_ico_path,
@@ -25,7 +26,7 @@ from ..core.config import (
 from ..core.duplicates import format_bytes
 from ..core.filters import FilterRules
 from ..core.i18n import I18n
-from ..core.media_info import exif_summary
+from ..core.media_info import camera_properties, gps_properties, image_properties
 from ..core.models import (
     DATE_FILE_MODIFIED,
     DECISION_INCLUDE,
@@ -44,6 +45,7 @@ from ..core.planner import (
     build_plan,
     filter_by_bucket,
     normalize_target_override,
+    sort_items,
     summarize,
 )
 from ..core.scanner import scan_folder
@@ -54,7 +56,20 @@ from .duplicates import DuplicatesDialog
 from .grid import PhotoGrid
 from .phone import PhoneDialog
 from .settings import SettingsDialog
-from .theme import COLORS, font, make_flat_button, set_flat_enabled, setup_theme
+from .theme import (
+    COLORS,
+    active_theme,
+    apply_titlebar_theme,
+    configure_styles,
+    font,
+    make_flat_button,
+    resolve_theme,
+    restyle_buttons,
+    set_flat_enabled,
+    set_theme,
+    setup_theme,
+    themed_menu,
+)
 
 # Help menu / About links (the repository will be published at this address).
 HELP_HOMEPAGE_URL = "https://github.com/Necronasti/ExifFold"
@@ -63,14 +78,36 @@ HELP_DONATE_URL = "https://github.com/sponsors/Necronasti"
 ABOUT_EMAIL = "exiffold@riseup.net"
 ABOUT_URL = "https://github.com/Necronasti/ExifFold"
 
+# Sort menu entries (config value, locale key); separators follow the listed ones.
+_SORT_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("folder_name", "sort.folder_name"),
+    ("name_asc", "sort.name_asc"),
+    ("name_desc", "sort.name_desc"),
+    ("date_asc", "sort.date_asc"),
+    ("date_desc", "sort.date_desc"),
+    ("modified_asc", "sort.modified_asc"),
+    ("modified_desc", "sort.modified_desc"),
+    ("size_asc", "sort.size_asc"),
+    ("size_desc", "sort.size_desc"),
+    ("type", "sort.type"),
+)
+_SORT_SEPARATORS_AFTER = {"folder_name", "name_desc", "date_desc", "modified_desc", "size_desc"}
+
 
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.scale = setup_theme(root)
         self.cfg = Config.load()
+        # Trim old thumbnail cache entries / logs according to the saved limits.
+        try:
+            run_maintenance(self.cfg)
+        except Exception:
+            pass
         self.i18n = I18n(locales_dir(), self.cfg.language)
         self.cfg.language = self.i18n.language
+        # Resolve the theme before building any widget so tk/ttk styles match.
+        set_theme(self.cfg.theme)
+        self.scale = setup_theme(root)
 
         # ---- state
         self.scan_result: ScanResult | None = None
@@ -116,9 +153,11 @@ class App:
         self.include_videos_var = tk.BooleanVar(master=root, value=self.cfg.include_videos)
         self.day_folders_var = tk.BooleanVar(master=root, value=self.cfg.day_folders)
         self.mode_var = tk.StringVar(master=root, value="")
+        self.sort_var = tk.StringVar(master=root, value=self.cfg.sort_order)
 
         self._init_window()
         self._build_ui()
+        self.grid.set_thumb_size(self.cfg.thumb_size)
 
         self.thumbs = ThumbProvider(thumbs_dir(), on_ready=self._on_thumb_ready)
         self.grid.thumb_provider = self.thumbs
@@ -130,8 +169,12 @@ class App:
 
         self._apply_language()
         self._replan(reset_filters=True)
+        apply_titlebar_theme(self.root)
+        self.root.bind("<Map>", self._on_root_map, add="+")
+        self.root.after(0, self._refresh_titlebar)
         self.root.after(40, self._poll)
         self.root.after(140, self._init_sash)
+        self.root.after(3000, self._poll_system_theme)
 
     # ------------------------------------------------------------------ setup
     def _t(self, key: str, **kwargs) -> str:
@@ -167,7 +210,7 @@ class App:
     def _open_help_menu(self) -> None:
         if self.busy:
             return
-        menu = tk.Menu(self.root, tearoff=0)
+        menu = themed_menu(self.root)
         menu.add_command(
             label=self._t("menu.help_home"),
             command=lambda: self._open_url(HELP_HOMEPAGE_URL),
@@ -204,6 +247,7 @@ class App:
         dlg.configure(bg=COLORS["panel"])
         dlg.transient(self.root)
         dlg.resizable(False, False)
+        apply_titlebar_theme(dlg)
         top = tk.Frame(dlg, bg=COLORS["panel"])
         top.pack(fill="both", expand=True, padx=18, pady=16)
 
@@ -381,9 +425,14 @@ class App:
         self.chips_frame = ttk.Frame(self.right)
         self.chips_frame.grid(row=0, column=0, sticky="ew", pady=(0, 6))
 
-        self.legend_label = ttk.Label(self.right, style="Hint.TLabel", width=1, anchor="w")
+        self.legend_row = ttk.Frame(self.right)
+        self.legend_row.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        self.legend_row.columnconfigure(0, weight=1)
+        self.legend_label = ttk.Label(self.legend_row, style="Hint.TLabel", width=1, anchor="w")
         self._bind_text(self.legend_label, "legend.badges")
-        self.legend_label.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        self.legend_label.grid(row=0, column=0, sticky="ew")
+        self.sort_btn = self._flat_btn(self.legend_row, "sort.button", self._open_sort_menu, "secondary")
+        self.sort_btn.grid(row=0, column=1, sticky="ne", padx=(10, 0))
         self.right.bind("<Configure>", self._on_right_configure)
 
         grid_wrap = ttk.Frame(self.right)
@@ -454,7 +503,10 @@ class App:
 
     def _on_right_configure(self, event) -> None:
         try:
-            self.legend_label.configure(wraplength=max(200, event.width - 8))
+            reserve = 0
+            if hasattr(self, "sort_btn"):
+                reserve = self.sort_btn.winfo_reqwidth() + 18
+            self.legend_label.configure(wraplength=max(160, event.width - 8 - reserve))
         except tk.TclError:
             pass
 
@@ -600,11 +652,29 @@ class App:
         old = self.cfg
         new_language = new.language
         lang_changed = new_language != self.i18n.language
-        ignore = {"language", "last_source", "last_destination", "allow_permanent_delete"}
+        ignore = {
+            "language",
+            "last_source",
+            "last_destination",
+            "allow_permanent_delete",
+            "theme",
+            "thumb_size",
+            "sort_order",
+            "thumb_cache_limit_mb",
+            "thumb_cache_days",
+            "log_keep_days",
+        }
         non_lang_changed = any(
             getattr(old, name) != getattr(new, name)
             for name in Config.__dataclass_fields__
             if name not in ignore
+        )
+        theme_changed = old.theme != new.theme
+        thumb_changed = old.thumb_size != new.thumb_size
+        maintenance_changed = (
+            old.thumb_cache_limit_mb != new.thumb_cache_limit_mb
+            or old.thumb_cache_days != new.thumb_cache_days
+            or old.log_keep_days != new.log_keep_days
         )
         self.cfg = new
         self.cfg.language = self.i18n.language
@@ -621,6 +691,15 @@ class App:
             self.cfg.save()
         except OSError:
             pass
+        if theme_changed:
+            self._apply_theme()
+        if thumb_changed:
+            self.grid.set_thumb_size(new.thumb_size)
+        if maintenance_changed:
+            try:
+                run_maintenance(self.cfg)
+            except Exception:
+                pass
         if lang_changed:
             self._apply_language()
         self._update_layout_label()
@@ -638,7 +717,7 @@ class App:
     def _open_tools_menu(self) -> None:
         if self.busy:
             return
-        menu = tk.Menu(self.root, tearoff=0)
+        menu = themed_menu(self.root)
         menu.add_command(label=self._t("tools.duplicates"), command=self._open_duplicates_dialog)
         menu.add_command(label=self._t("tools.phone"), command=self._open_phone_dialog)
         x = self.tools_btn.winfo_rootx()
@@ -733,6 +812,7 @@ class App:
         dlg.configure(bg=COLORS["bg"])
         dlg.transient(self.root)
         dlg.resizable(False, False)
+        apply_titlebar_theme(dlg)
         outcome: dict[str, str | None] = {"value": None}
 
         outer = ttk.Frame(dlg, padding=14)
@@ -861,7 +941,9 @@ class App:
         return [it for it in self.items if it.target_rel == p or it.target_rel.startswith(prefix)]
 
     def _visible_items(self) -> list[MediaItem]:
-        return filter_by_bucket(self._folder_items(), self.bucket)
+        return sort_items(
+            filter_by_bucket(self._folder_items(), self.bucket), self.cfg.sort_order
+        )
 
     def _grid_empty_text(self) -> str:
         if self.busy == "scan":
@@ -984,6 +1066,95 @@ class App:
         self.grid.set_items(self._visible_items(), keep_selection=True, reset_scroll=True)
         self._update_detail()
 
+    # ------------------------------------------------------------------ sorting / view
+    def _open_sort_menu(self) -> None:
+        if self.busy or not self.scanned or not self.items:
+            return
+        known = {key for key, _ in _SORT_OPTIONS}
+        current = self.cfg.sort_order if self.cfg.sort_order in known else "folder_name"
+        self.sort_var.set(current)
+        menu = themed_menu(self.root)
+        for order_key, label_key in _SORT_OPTIONS:
+            menu.add_radiobutton(
+                label=self._t(label_key),
+                variable=self.sort_var,
+                value=order_key,
+                command=lambda key=order_key: self._set_sort_order(key),
+            )
+            if order_key in _SORT_SEPARATORS_AFTER:
+                menu.add_separator()
+        x = self.sort_btn.winfo_rootx()
+        y = self.sort_btn.winfo_rooty() + self.sort_btn.winfo_height() + 2
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _set_sort_order(self, order: str) -> None:
+        if self.busy:
+            return
+        known = {key for key, _ in _SORT_OPTIONS}
+        if order not in known:
+            order = "folder_name"
+        self.sort_var.set(order)
+        if order == self.cfg.sort_order:
+            return
+        self.cfg.sort_order = order
+        try:
+            self.cfg.save()
+        except OSError:
+            pass
+        self._apply_sort()
+
+    def _apply_sort(self) -> None:
+        self.grid.set_empty_text(self._grid_empty_text())
+        self.grid.set_items(self._visible_items(), keep_selection=True, reset_scroll=True)
+        self._update_detail()
+
+    # ------------------------------------------------------------------ theme
+    def _refresh_titlebar(self) -> None:
+        """Re-apply the dark/light caption and repaint it right away.
+
+        Windows 10 leaves the old caption colour until the window is activated
+        by a click, so force the frame refresh after startup / theme switches.
+        """
+        if self._closing:
+            return
+        apply_titlebar_theme(self.root, force_repaint=True)
+
+    def _on_root_map(self, event) -> None:
+        # Re-apply after minimise/restore or withdraw/deiconify (the frame may be recreated).
+        if event.widget is self.root and not self._closing:
+            try:
+                self.root.after(10, self._refresh_titlebar)
+            except tk.TclError:
+                pass
+
+    def _apply_theme(self) -> None:
+        """Re-colour the live main window after cfg.theme changed (or Windows flipped)."""
+        set_theme(self.cfg.theme)
+        configure_styles(self.root)
+        restyle_buttons(self.root)
+        self.grid.apply_theme()
+        apply_titlebar_theme(self.root, force_repaint=True)
+
+    def _poll_system_theme(self) -> None:
+        if self._closing:
+            return
+        try:
+            if self.cfg.theme == "system":
+                wanted = resolve_theme("system")
+                if wanted != active_theme():
+                    self._apply_theme()
+        except Exception:
+            pass
+        finally:
+            if not self._closing:
+                try:
+                    self.root.after(3000, self._poll_system_theme)
+                except tk.TclError:
+                    pass
+
     # ------------------------------------------------------------------ planning / refresh
     def _replan(self, reset_filters: bool = False) -> None:
         if reset_filters:
@@ -1068,6 +1239,7 @@ class App:
         )
         set_flat_enabled(self.scan_btn, idle)
         set_flat_enabled(self.settings_btn, idle)
+        set_flat_enabled(self.sort_btn, idle and self.scanned and bool(self.items))
         set_flat_enabled(self.open_log_btn, idle and self._log_available())
         set_flat_enabled(self.undo_btn, idle and self.undo_ready)
 
@@ -1122,7 +1294,13 @@ class App:
         self.chk_videos.configure(state=state)
         self.chk_days.configure(state=state)
         self.mode_combo.configure(state="disabled" if busy else "readonly")
-        for btn in (self.browse_source_btn, self.browse_dest_btn, self.tools_btn, self.help_btn):
+        for btn in (
+            self.browse_source_btn,
+            self.browse_dest_btn,
+            self.tools_btn,
+            self.help_btn,
+            self.sort_btn,
+        ):
             set_flat_enabled(btn, not busy)
         for btn in self.chip_buttons:
             set_flat_enabled(btn, not busy)
@@ -1700,7 +1878,7 @@ class App:
         any_not_included = any(not it.included for it in selected)
         any_included = any(it.included for it in selected)
         t = self._t
-        menu = tk.Menu(self.root, tearoff=0)
+        menu = themed_menu(self.root)
         # Note: Menu.add_command() returns None (it does not return the index),
         # so fetch the index from the menu itself after adding.
         menu.add_command(label=t("menu.open"), command=lambda: self._open_item(selected[0]))
@@ -1739,7 +1917,7 @@ class App:
         if not any(it.target_override for it in selected):
             menu.entryconfigure(menu.index("end"), state="disabled")
         menu.add_separator()
-        cleanup = tk.Menu(menu, tearoff=0)
+        cleanup = themed_menu(menu)
         cleanup.add_command(
             label=t("menu.recycle"), command=lambda: self._source_recycle(selected)
         )
@@ -1866,6 +2044,7 @@ class App:
         dlg.configure(bg=COLORS["bg"])
         dlg.transient(self.root)
         dlg.resizable(False, False)
+        apply_titlebar_theme(dlg)
         outcome = {"ok": False}
         outer = ttk.Frame(dlg, padding=16)
         outer.pack(fill="both", expand=True)
@@ -2105,73 +2284,111 @@ class App:
         dlg.title(t("info.title"))
         dlg.configure(bg=COLORS["bg"])
         dlg.transient(self.root)
-        dlg.minsize(560, 460)
+        dlg.minsize(600, 460)
+        apply_titlebar_theme(dlg)
         outer = ttk.Frame(dlg, padding=14)
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(0, weight=1)
-        text = tk.Text(
+
+        tree = ttk.Treeview(
             outer,
-            wrap="word",
-            height=22,
-            width=76,
-            font=font(10),
-            bg=COLORS["panel"],
-            fg=COLORS["text"],
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=COLORS["border"],
-            padx=10,
-            pady=8,
-            bd=0,
+            columns=("value",),
+            show="tree headings",
+            selectmode="browse",
+            height=19,
         )
-        scroll = ttk.Scrollbar(outer, orient="vertical", command=text.yview)
-        text.configure(yscrollcommand=scroll.set)
-        text.grid(row=0, column=0, sticky="nsew")
+        tree.heading("#0", text=t("info.property"), anchor="w")
+        tree.heading("value", text=t("info.value"), anchor="w")
+        tree.column("#0", width=230, minwidth=170, stretch=False, anchor="w")
+        tree.column("value", width=420, minwidth=200, stretch=True, anchor="w")
+        tree.tag_configure(
+            "section",
+            background=COLORS["section_bg"],
+            foreground=COLORS["text"],
+            font=font(10, "bold"),
+        )
+        tree.tag_configure(
+            "field",
+            background=COLORS["panel"],
+            foreground=COLORS["text"],
+            font=font(10),
+        )
+        scroll = ttk.Scrollbar(outer, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.grid(row=0, column=0, sticky="nsew")
         scroll.grid(row=0, column=1, sticky="ns")
 
-        def add(label_key: str, value: str) -> None:
-            lines.append(f"{t(label_key)}: {value}")
+        # ---- gather sections: (localized title, [(localized property, value)])
+        sections: list[tuple[str, list[tuple[str, str]]]] = []
 
-        lines: list[str] = []
-        date_label = t(f"date_source.{item.date_source}")
-        date_text = (
-            f"{date_label}  {item.date:%Y-%m-%d %H:%M}" if item.date is not None else date_label
-        )
+        kind_text = t("info.video") if item.kind == KIND_VIDEO else t("info.image")
         try:
             mtime = datetime.fromtimestamp(item.source.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
         except OSError:
             mtime = "-"
-        kind_text = t("info.video") if item.kind == KIND_VIDEO else t("info.image")
-        dims = f"{item.width} × {item.height}" if item.width and item.height else "-"
+        sections.append(
+            (
+                t("info.sec_file"),
+                [
+                    (t("info.name"), item.source.name),
+                    (t("info.folder"), str(item.source.parent)),
+                    (t("info.size"), format_bytes(item.size)),
+                    (t("info.type"), f"{kind_text}  ({item.source.suffix.lower() or '?'})"),
+                    (t("info.modified"), mtime),
+                ],
+            )
+        )
+
+        if item.kind == KIND_IMAGE:
+            img_rows = [(t(f"info.{fid}"), value) for fid, value in image_properties(item.source)]
+            if img_rows:
+                sections.append((t("info.sec_image"), img_rows))
+            cam_rows = [(t(f"info.{fid}"), value) for fid, value in camera_properties(item.source)]
+            if cam_rows:
+                sections.append((t("info.sec_camera"), cam_rows))
+                gps_rows = [(t(f"info.{fid}"), value) for fid, value in gps_properties(item.source)]
+                if gps_rows:
+                    sections.append((t("info.sec_gps"), gps_rows))
+            else:
+                sections.append(
+                    (t("info.sec_camera"), [(t("info.exif"), t("info.no_exif"))])
+                )
+
         partner_name = t("detail.none")
         if item.live_partner:
             partner = next((x for x in self.items if x.key == item.live_partner), None)
             partner_name = partner.source.name if partner is not None else Path(item.live_partner).name
-        add("info.source", str(item.source))
-        add("info.size", format_bytes(item.size))
-        add("info.type", f"{kind_text}  ({item.source.suffix.lower() or '?'})")
-        add("info.dimensions", dims)
-        add("info.modified", mtime)
-        add("info.date", date_text)
-        add("info.target", item.target_rel + "\\")
-        add("info.status", t("info.included") if item.included else t("info.not_included"))
-        add("info.flags", self._flags_text(item.flags) or t("detail.none"))
-        add("info.override", item.target_override or t("detail.none"))
-        add("info.live_partner", partner_name)
-        lines.append("")
-        lines.append(t("info.exif"))
-        exif_lines = exif_summary(item.source) if item.kind == KIND_IMAGE else []
-        if exif_lines:
-            lines.extend(f"  {label}: {value}" for label, value in exif_lines)
-        else:
-            lines.append(f"  {t('detail.none')}")
-        content = "\n".join(lines)
-        text.insert("1.0", content)
-        text.configure(state="disabled")
+        date_text = f"{item.date:%Y-%m-%d %H:%M:%S}" if item.date is not None else t("detail.none")
+        sections.append(
+            (
+                t("info.sec_app"),
+                [
+                    (t("info.date"), date_text),
+                    (t("info.date_source"), t(f"date_source.{item.date_source}")),
+                    (t("info.target"), item.target_rel + "\\"),
+                    (t("info.status"), t("info.included") if item.included else t("info.not_included")),
+                    (t("info.flags"), self._flags_text(item.flags) or t("detail.none")),
+                    (t("info.override"), item.target_override or t("detail.none")),
+                    (t("info.live_partner"), partner_name),
+                ],
+            )
+        )
 
-        buttons = ttk.Frame(outer)
-        buttons.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        content_lines: list[str] = []
+        first_field: str | None = None
+        for si, (title, rows) in enumerate(sections):
+            sid = f"s{si}"
+            tree.insert("", "end", iid=sid, text=title, values=("",), open=True, tags=("section",))
+            content_lines.append(title)
+            for ri, (label, value) in enumerate(rows):
+                fid = f"s{si}r{ri}"
+                if first_field is None:
+                    first_field = fid
+                tree.insert(sid, "end", iid=fid, text=label, values=(value,), tags=("field",))
+                content_lines.append(f"  {label}: {value}")
+            content_lines.append("")
+        content = "\n".join(content_lines).rstrip() + "\n"
 
         def copy_info() -> None:
             try:
@@ -2181,11 +2398,30 @@ class App:
             except tk.TclError:
                 return
 
+        def copy_selected(_event=None):
+            sel = tree.selection()
+            if not sel:
+                return "break"
+            values = tree.item(sel[0], "values")
+            text = str(values[0]) if values else tree.item(sel[0], "text")
+            try:
+                dlg.clipboard_clear()
+                dlg.clipboard_append(text)
+                dlg.update_idletasks()
+            except tk.TclError:
+                pass
+            return "break"
+
+        tree.bind("<Control-c>", copy_selected)
+        tree.bind("<Control-C>", copy_selected)
+
+        buttons = ttk.Frame(outer)
+        buttons.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         make_flat_button(buttons, t("info.copy_button"), copy_info, "secondary").pack(side="left")
         make_flat_button(buttons, t("button.close"), dlg.destroy, "primary").pack(side="right")
         dlg.bind("<Escape>", lambda _e: dlg.destroy())
         dlg.update_idletasks()
-        w, h = max(620, dlg.winfo_reqwidth()), max(520, dlg.winfo_reqheight())
+        w, h = max(680, dlg.winfo_reqwidth()), max(560, dlg.winfo_reqheight())
         sw, sh = dlg.winfo_screenwidth(), dlg.winfo_screenheight()
         w, h = min(w, sw - 60), min(h, sh - 80)
         x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - w) // 2)
@@ -2195,6 +2431,10 @@ class App:
             dlg.grab_set()
         except tk.TclError:
             pass
+        if first_field is not None:
+            tree.selection_set(first_field)
+            tree.focus(first_field)
+        tree.focus_set()
 
     # ------------------------------------------------------------------ message loop
     def _poll(self) -> None:

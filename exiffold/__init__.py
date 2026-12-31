@@ -5,6 +5,6 @@ level and a separate ``vid`` folder for videos), based on EXIF / video
 metadata dates with a flagged fallback to the file modification date.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 APP_NAME = "ExifFold"
 APP_USER_MODEL_ID = "ExifFold.Organizer"

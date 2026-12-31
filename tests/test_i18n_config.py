@@ -11,6 +11,9 @@ from unittest import mock
 
 from exiffold.core.config import (
     DEFAULT_EXCLUDED_FOLDERS,
+    DEFAULT_LOG_KEEP_DAYS,
+    DEFAULT_THUMB_CACHE_DAYS,
+    DEFAULT_THUMB_CACHE_LIMIT_MB,
     Config,
     data_dir,
     is_valid_folder_name,
@@ -131,7 +134,7 @@ class I18nTests(unittest.TestCase):
     def test_all_literal_source_keys_exist(self):
         en = self.catalogs["en"]
         pattern = re.compile(
-            r"""["']((?:app|language|label|button|option|panel|tree|chip|legend|grid|badge|flag|date_source|detail|summary|status|error|dialog|scan|copy|move|link|details|duration|confirm|recycle|menu|settings|undo|run|dup|phone|tools|retarget|mode|source|info|about)\.[a-z0-9_.]+)["']"""
+            r"""["']((?:app|language|label|button|option|panel|tree|chip|legend|grid|badge|flag|date_source|detail|summary|status|error|dialog|scan|copy|move|link|details|duration|confirm|recycle|menu|settings|undo|run|dup|phone|tools|retarget|mode|source|info|about|sort|thumb|theme)\.[a-z0-9_.]+)["']"""
         )
         keys: set[str] = set()
         root = Path(__file__).resolve().parent.parent / "exiffold"
@@ -185,6 +188,12 @@ class ConfigTests(unittest.TestCase):
                 day_folders=True,
                 pair_live_photos=False,
                 allow_permanent_delete=True,
+                theme="dark",
+                thumb_size=176,
+                sort_order="size_desc",
+                thumb_cache_limit_mb=120,
+                thumb_cache_days=30,
+                log_keep_days=45,
                 mode="hardlink",
                 video_folder="movies",
                 events=[
@@ -217,6 +226,12 @@ class ConfigTests(unittest.TestCase):
                         "mode": "delete",
                         "pair_live_photos": "no",
                         "allow_permanent_delete": "yes",
+                        "theme": "neon",
+                        "thumb_size": 999,
+                        "sort_order": "random",
+                        "thumb_cache_limit_mb": -5,
+                        "thumb_cache_days": 12,
+                        "log_keep_days": "lots",
                         "video_folder": "bad/name",
                         "events": [
                             {"name": "Ok", "start": "2024-07-01", "end": "2024-07-14"},
@@ -240,12 +255,25 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(cfg.mode, "copy")
             self.assertTrue(cfg.pair_live_photos)
             self.assertFalse(cfg.allow_permanent_delete)
+            self.assertEqual(cfg.theme, "light")
+            self.assertEqual(cfg.thumb_size, 128)
+            self.assertEqual(cfg.sort_order, "folder_name")
+            self.assertEqual(cfg.thumb_cache_limit_mb, 0)  # negative -> 0 (unlimited)
+            self.assertEqual(cfg.thumb_cache_days, 12)
+            self.assertEqual(cfg.log_keep_days, DEFAULT_LOG_KEEP_DAYS)
             self.assertEqual(cfg.events, [{"name": "Ok", "start": "2024-07-01", "end": "2024-07-14"}])
             self.assertEqual(cfg.video_folder, "vid")
             self.assertEqual(cfg.min_bytes, 0)
             self.assertEqual(cfg.min_long_edge, 300)
             self.assertEqual(cfg.excluded_folders, DEFAULT_EXCLUDED_FOLDERS)
             self.assertEqual(cfg.excluded_file_patterns, ["ok*", "dup*"])
+
+    def test_cache_defaults(self):
+        cfg = Config()
+        self.assertEqual(cfg.thumb_cache_limit_mb, DEFAULT_THUMB_CACHE_LIMIT_MB)
+        self.assertEqual(cfg.thumb_cache_days, DEFAULT_THUMB_CACHE_DAYS)
+        self.assertEqual(cfg.log_keep_days, DEFAULT_LOG_KEEP_DAYS)
+        self.assertEqual((cfg.thumb_cache_limit_mb, cfg.thumb_cache_days, cfg.log_keep_days), (300, 180, 90))
 
     def test_corrupt_or_missing_file(self):
         with tempfile.TemporaryDirectory() as tmp:

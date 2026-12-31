@@ -6,6 +6,7 @@ import hashlib
 import os
 import queue
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -15,6 +16,8 @@ from .models import KIND_IMAGE, KIND_VIDEO, MediaItem
 
 THUMB_MAX = 240
 _JPEG_QUALITY = 85
+# Cache entries touched on load so pruning by mtime means "last used"; at most once a day.
+_TOUCH_INTERVAL = 86400.0
 
 
 def thumb_cache_name(item: MediaItem) -> str:
@@ -104,7 +107,14 @@ class ThumbProvider:
         if cache_path.is_file():
             try:
                 with Image.open(cache_path) as cached:
-                    return cached.convert("RGB")
+                    image = cached.convert("RGB")
+                # mark as used so age / LRU pruning keeps recently viewed thumbnails
+                try:
+                    if time.time() - cache_path.stat().st_mtime > _TOUCH_INTERVAL:
+                        os.utime(cache_path, None)
+                except OSError:
+                    pass
+                return image
             except Exception:
                 try:
                     cache_path.unlink()

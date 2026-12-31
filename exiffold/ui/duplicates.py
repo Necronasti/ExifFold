@@ -15,7 +15,7 @@ from send2trash import send2trash
 
 from ..core.duplicates import DuplicateReport, find_duplicates, format_bytes
 from ..core.filters import FilterRules
-from .theme import COLORS, font, make_flat_button, set_flat_enabled
+from .theme import COLORS, apply_titlebar_theme, font, make_flat_button, set_flat_enabled
 
 
 class DuplicatesDialog(tk.Toplevel):
@@ -31,15 +31,17 @@ class DuplicatesDialog(tk.Toplevel):
         self._thread: threading.Thread | None = None
         self._report: DuplicateReport | None = None
         self._nodes: dict[str, Path] = {}
+        self._mode_codes = ["exact", "similar"]
 
         self.title(self._t("dup.title"))
         self.configure(bg=COLORS["bg"])
         self.transient(parent)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Escape>", lambda _e: self._close())
-        self.minsize(860, 540)
+        self.minsize(900, 580)
         self._build(initial_folder)
         self._center_on(parent)
+        apply_titlebar_theme(self)
         try:
             self.grab_set()
         except tk.TclError:
@@ -52,7 +54,7 @@ class DuplicatesDialog(tk.Toplevel):
         outer = ttk.Frame(self, padding=14)
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(2, weight=1)
+        outer.rowconfigure(3, weight=1)
 
         top = ttk.Frame(outer)
         top.grid(row=0, column=0, sticky="ew")
@@ -66,8 +68,29 @@ class DuplicatesDialog(tk.Toplevel):
         self.scan_btn = make_flat_button(top, t("dup.scan"), self._start_scan, "primary")
         self.scan_btn.grid(row=0, column=3, padx=(8, 0))
 
+        mode_row = ttk.Frame(outer)
+        mode_row.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        ttk.Label(mode_row, text=t("dup.mode")).grid(row=0, column=0, sticky="w", padx=(0, 10))
+        self._mode_labels = [t("dup.mode_exact"), t("dup.mode_similar")]
+        self.mode_var = tk.StringVar(master=self, value=self._mode_labels[0])
+        self.mode_box = ttk.Combobox(
+            mode_row,
+            textvariable=self.mode_var,
+            values=self._mode_labels,
+            state="readonly",
+            width=22,
+            font=font(10),
+        )
+        self.mode_box.current(0)
+        self.mode_box.grid(row=0, column=1, sticky="w")
+        self.mode_box.bind("<<ComboboxSelected>>", self._on_mode_selected)
+        self.hint_label = ttk.Label(
+            mode_row, text="", style="Hint.TLabel", justify="left", wraplength=560
+        )
+        self.hint_label.grid(row=0, column=2, sticky="w", padx=(14, 0))
+
         status_row = ttk.Frame(outer)
-        status_row.grid(row=1, column=0, sticky="ew", pady=(10, 8))
+        status_row.grid(row=2, column=0, sticky="ew", pady=(10, 8))
         status_row.columnconfigure(0, weight=1)
         self.summary_label = ttk.Label(status_row, style="Strong.TLabel", width=1, anchor="w")
         self.summary_label.grid(row=0, column=0, sticky="ew")
@@ -79,7 +102,7 @@ class DuplicatesDialog(tk.Toplevel):
         self.cancel_btn.grid_remove()
 
         tree_frame = ttk.Frame(outer)
-        tree_frame.grid(row=2, column=0, sticky="nsew")
+        tree_frame.grid(row=3, column=0, sticky="nsew")
         tree_frame.columnconfigure(0, weight=1)
         tree_frame.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(
@@ -106,7 +129,7 @@ class DuplicatesDialog(tk.Toplevel):
         self.tree.bind("<Double-1>", lambda _e: self._open_location())
 
         bottom = ttk.Frame(outer)
-        bottom.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        bottom.grid(row=4, column=0, sticky="ew", pady=(10, 0))
         self.open_btn = make_flat_button(bottom, t("dup.open_location"), self._open_location, "secondary")
         self.open_btn.pack(side="left")
         self.recycle_btn = make_flat_button(
@@ -117,8 +140,35 @@ class DuplicatesDialog(tk.Toplevel):
         self.close_btn = make_flat_button(bottom, t("dup.close"), self._close, "primary")
         self.close_btn.pack(side="right")
 
-        self.summary_label.configure(text=t("dup.summary_empty", files=0))
+        self._update_hint()
+        self._show_idle_summary()
         self._update_open_button()
+
+    # -- mode ---------------------------------------------------------------
+    def _current_mode(self) -> str:
+        idx = self.mode_box.current()
+        return self._mode_codes[idx] if 0 <= idx < len(self._mode_codes) else "exact"
+
+    def _update_hint(self) -> None:
+        key = "dup.similar_hint" if self._current_mode() == "similar" else ""
+        self.hint_label.configure(text=self._t(key) if key else "")
+
+    def _show_idle_summary(self) -> None:
+        if self._current_mode() == "similar":
+            self.summary_label.configure(text=self._t("dup.similar_summary_empty", files=0))
+        else:
+            self.summary_label.configure(text=self._t("dup.summary_empty", files=0))
+
+    def _on_mode_selected(self, _event=None) -> None:
+        self._update_hint()
+        # A report from the other mode no longer applies.
+        if self._report is not None and self._report.mode != self._current_mode():
+            self._report = None
+            self._clear_tree()
+            set_flat_enabled(self.recycle_btn, False)
+            self._update_open_button()
+        if self._report is None and not self._busy:
+            self._show_idle_summary()
 
     def _center_on(self, parent: tk.Misc) -> None:
         w, h = 1120, 680
@@ -141,6 +191,7 @@ class DuplicatesDialog(tk.Toplevel):
         self._busy = busy
         state = ["disabled"] if busy else ["!disabled"]
         self.folder_entry.configure(state=state)
+        self.mode_box.configure(state="disabled" if busy else "readonly")
         set_flat_enabled(self.browse_btn, not busy)
         set_flat_enabled(self.scan_btn, not busy)
         set_flat_enabled(self.open_btn, not busy)
@@ -199,17 +250,18 @@ class DuplicatesDialog(tk.Toplevel):
         self.summary_label.configure(text=self._t("dup.scanning", count=0))
         self._cancel_event = threading.Event()
         cancel = self._cancel_event
+        mode = self._current_mode()
         self._thread = threading.Thread(
-            target=self._worker, args=(folder, cancel), name="exiffold-duplicates", daemon=True
+            target=self._worker, args=(folder, mode, cancel), name="exiffold-duplicates", daemon=True
         )
         self._thread.start()
 
-    def _worker(self, folder: str, cancel: threading.Event) -> None:
+    def _worker(self, folder: str, mode: str, cancel: threading.Event) -> None:
         def report(phase: str, done: int, total: int, label: str) -> None:
             self._queue.put(("dup_progress", phase, done, total, label))
 
         try:
-            result = find_duplicates(folder, self._rules, cancel_event=cancel, progress=report)
+            result = find_duplicates(folder, self._rules, mode=mode, cancel_event=cancel, progress=report)
             self._queue.put(("dup_done", result))
         except Exception as exc:  # noqa: BLE001
             self._queue.put(("dup_failed", f"{type(exc).__name__}: {exc}"))
@@ -249,7 +301,12 @@ class DuplicatesDialog(tk.Toplevel):
                     self.progress.configure(mode="determinate", maximum=max(1, total), value=done)
                 except tk.TclError:
                     pass
-                self.summary_label.configure(text=self._t("dup.hashing", done=done, total=total))
+                key = (
+                    "dup.hashing_similar"
+                    if self._current_mode() == "similar"
+                    else "dup.hashing"
+                )
+                self.summary_label.configure(text=self._t(key, done=done, total=total))
         elif kind == "dup_done":
             self._thread = None
             self._set_busy(False)
@@ -275,17 +332,24 @@ class DuplicatesDialog(tk.Toplevel):
 
     def _render_report(self, report: DuplicateReport) -> None:
         self._report = report
+        similar = report.mode == "similar"
+        if self._current_mode() != report.mode:
+            self.mode_box.current(self._mode_codes.index(report.mode))
+            self._update_hint()
         self._clear_tree()
         if not report.groups:
             self.summary_label.configure(
-                text=self._t("dup.summary_empty", files=report.files_seen)
+                text=self._t(
+                    "dup.similar_summary_empty" if similar else "dup.summary_empty",
+                    files=report.files_seen,
+                )
             )
             set_flat_enabled(self.recycle_btn, False)
             self._update_open_button()
             return
         self.summary_label.configure(
             text=self._t(
-                "dup.summary",
+                "dup.similar_summary" if similar else "dup.summary",
                 files=report.files_seen,
                 groups=len(report.groups),
                 duplicates=report.duplicates,
@@ -294,12 +358,20 @@ class DuplicatesDialog(tk.Toplevel):
         )
         for gi, group in enumerate(report.groups):
             parent_iid = f"g{gi}"
-            title = self._t(
-                "dup.group",
-                count=len(group.files),
-                size=format_bytes(group.size),
-                wasted=format_bytes(group.wasted_bytes),
-            )
+            if similar:
+                title = self._t(
+                    "dup.group_similar",
+                    count=len(group.files),
+                    best=format_bytes(group.size),
+                    wasted=format_bytes(group.wasted_bytes),
+                )
+            else:
+                title = self._t(
+                    "dup.group",
+                    count=len(group.files),
+                    size=format_bytes(group.size),
+                    wasted=format_bytes(group.wasted_bytes),
+                )
             self.tree.insert("", "end", iid=parent_iid, text=title, values=("", "", ""), open=True)
             if group.files:
                 self._nodes[parent_iid] = group.files[0]
@@ -369,6 +441,15 @@ class DuplicatesDialog(tk.Toplevel):
         # drop removed files from the groups
         for group in self._report.groups:
             group.files = [p for p in group.files if p.exists()]
+            if group.kind == "similar" and group.files:
+                sizes = []
+                for p in group.files:
+                    try:
+                        sizes.append(p.stat().st_size)
+                    except OSError:
+                        sizes.append(0)
+                group.size = sizes[0]
+                group.extra_bytes = sum(sizes[1:])
         self._report.groups = [g for g in self._report.groups if len(g.files) >= 2]
         self._report.duplicates = sum(len(g.files) - 1 for g in self._report.groups)
         self._report.wasted_bytes = sum(g.wasted_bytes for g in self._report.groups)
